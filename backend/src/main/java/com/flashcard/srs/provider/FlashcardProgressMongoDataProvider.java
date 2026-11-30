@@ -11,8 +11,12 @@ import com.flashcard.vocabulary.document.VocabularyDoc;
 import com.flashcard.vocabulary.model.Vocabulary;
 import com.flashcard.vocabulary.provider.VocabularyMongoDataProvider;
 import com.flashcard.vocabulary.repository.mongo.VocabularyMongoRepository;
+import org.bson.Document;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.query.Criteria;
+import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.stereotype.Component;
 
 import java.time.Instant;
@@ -23,6 +27,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 @Component
@@ -30,24 +36,29 @@ import java.util.stream.Collectors;
 public class FlashcardProgressMongoDataProvider implements FlashcardProgressDataProvider {
 
     private static final String SEQUENCE_NAME = "user_flashcard_progress_seq";
+    private static final Pattern CHAPTER_PATTERN = Pattern.compile("Ch[uư][oơ]ng\\s*(\\d+)", Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final Pattern LESSON_PATTERN = Pattern.compile("B[aà]i\\s*(\\d+)", Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
 
     private final UserFlashcardProgressMongoRepository progressMongoRepository;
     private final VocabularyMongoRepository vocabularyMongoRepository;
     private final GrammarCardMongoRepository grammarCardMongoRepository;
     private final VocabularyMongoDataProvider vocabularyMongoDataProvider;
     private final SequenceGeneratorService sequenceGeneratorService;
+    private final MongoTemplate mongoTemplate;
 
     @Autowired
     public FlashcardProgressMongoDataProvider(UserFlashcardProgressMongoRepository progressMongoRepository,
                                               VocabularyMongoRepository vocabularyMongoRepository,
                                               GrammarCardMongoRepository grammarCardMongoRepository,
                                               VocabularyMongoDataProvider vocabularyMongoDataProvider,
-                                              SequenceGeneratorService sequenceGeneratorService) {
+                                              SequenceGeneratorService sequenceGeneratorService,
+                                              MongoTemplate mongoTemplate) {
         this.progressMongoRepository = progressMongoRepository;
         this.vocabularyMongoRepository = vocabularyMongoRepository;
         this.grammarCardMongoRepository = grammarCardMongoRepository;
         this.vocabularyMongoDataProvider = vocabularyMongoDataProvider;
         this.sequenceGeneratorService = sequenceGeneratorService;
+        this.mongoTemplate = mongoTemplate;
     }
 
     @Override
@@ -141,6 +152,51 @@ public class FlashcardProgressMongoDataProvider implements FlashcardProgressData
         return map;
     }
 
+    @Override
+    public Map<String, Integer> countN3CatalogByLessonKey() {
+        Map<String, Integer> totals = new HashMap<>();
+
+        Query vocabQuery = new Query(Criteria.where("level").is("N3_COURSE"));
+        vocabQuery.fields().include("category");
+        List<Document> vocabDocs = mongoTemplate.find(vocabQuery, Document.class, "vocabularies");
+        for (Document doc : vocabDocs) {
+            String category = doc.getString("category");
+            Integer c = extractNumber(CHAPTER_PATTERN, category);
+            Integer l = extractNumber(LESSON_PATTERN, category);
+            if (c != null && l != null) {
+                totals.merge(c + ":" + l, 1, Integer::sum);
+            }
+        }
+
+        Query grammarQuery = new Query(Criteria.where("jlpt").is("N3"));
+        grammarQuery.fields().include("weekName").include("dayName");
+        List<Document> grammarDocs = mongoTemplate.find(grammarQuery, Document.class, "grammar_cards");
+        for (Document doc : grammarDocs) {
+            Integer c = extractNumber(CHAPTER_PATTERN, doc.getString("weekName"));
+            Integer l = extractNumber(LESSON_PATTERN, doc.getString("dayName"));
+            if (c != null && l != null) {
+                totals.merge(c + ":" + l, 1, Integer::sum);
+            }
+        }
+
+        return totals;
+    }
+
+    private Integer extractNumber(Pattern pattern, String input) {
+        if (input == null || input.isBlank()) {
+            return null;
+        }
+        Matcher matcher = pattern.matcher(input);
+        if (matcher.find()) {
+            try {
+                return Integer.parseInt(matcher.group(1));
+            } catch (NumberFormatException ignored) {
+                return null;
+            }
+        }
+        return null;
+    }
+
     private UserFlashcardProgressDoc prepareDocForSave(UserFlashcardProgress progress) {
         Instant now = Instant.now();
         if (progress.getCreatedAt() == null) {
@@ -156,15 +212,10 @@ public class FlashcardProgressMongoDataProvider implements FlashcardProgressData
             progress.setCardType("VOCAB");
         }
 
-        UserFlashcardProgressDoc doc;
         if (progress.getId() == null) {
             progress.setId(sequenceGeneratorService.generateSequence(SEQUENCE_NAME));
-            doc = toDoc(progress);
-        } else {
-            doc = progressMongoRepository.findById(progress.getId()).orElseGet(() -> toDoc(progress));
-            updateDocFromEntity(doc, progress);
         }
-        return doc;
+        return toDoc(progress);
     }
 
     private UserFlashcardProgress toEntity(UserFlashcardProgressDoc doc) {

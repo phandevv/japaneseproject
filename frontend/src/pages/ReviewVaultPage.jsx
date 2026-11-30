@@ -273,9 +273,15 @@ const ReviewVaultPage = () => {
     const combined = [...extractVaultItems(firstPage)];
     const totalPages = Number(firstPage?.totalPages || 1);
     const maxPages = Math.min(totalPages, 15);
-    for (let p = 1; p < maxPages; p++) {
-      const nextRes = await flashcardProgressApi.getVaultCards({ ...params, page: p, size: 200 });
-      combined.push(...extractVaultItems(nextRes));
+    if (maxPages > 1) {
+      const pagePromises = [];
+      for (let p = 1; p < maxPages; p++) {
+        pagePromises.push(flashcardProgressApi.getVaultCards({ ...params, page: p, size: 200 }));
+      }
+      const restPages = await Promise.all(pagePromises);
+      restPages.forEach((res) => {
+        combined.push(...extractVaultItems(res));
+      });
     }
     return combined;
   }, []);
@@ -493,13 +499,17 @@ const ReviewVaultPage = () => {
   const handleQuickListRate = async (e, item, newStatus) => {
     e.stopPropagation();
     const id = item.progress.flashcardId;
-    if (quickUpdatingId || item.progress.status === newStatus) return;
+    const oldStatus = item.progress.status;
+    if (quickUpdatingId || oldStatus === newStatus) return;
 
     setQuickUpdatingId(id);
     try {
       const updated = await flashcardProgressApi.rateCard(buildRatingPayload(item, newStatus));
-      setVaultItems((prev) =>
-        prev.map((entry) => {
+      setVaultItems((prev) => {
+        if (activeTab === 'red' || activeTab === 'yellow' || activeTab === 'green') {
+          return prev.filter((entry) => entry.progress.flashcardId !== id);
+        }
+        return prev.map((entry) => {
           if (entry.progress.flashcardId !== id) return entry;
           return {
             ...entry,
@@ -509,12 +519,25 @@ const ReviewVaultPage = () => {
               status: newStatus
             }
           };
-        })
-      );
-      loadStats();
-      if (activeTab !== 'all') {
-        loadVaultCards();
-      }
+        });
+      });
+
+      setStats((prev) => {
+        if (!prev) return prev;
+        const delta = { green: 0, yellow: 0, red: 0 };
+        if (oldStatus && delta[oldStatus] !== undefined) delta[oldStatus] -= 1;
+        if (newStatus && delta[newStatus] !== undefined) delta[newStatus] += 1;
+        const nextGreen = Math.max(0, (prev.greenCount || 0) + delta.green);
+        const nextYellow = Math.max(0, (prev.yellowCount || 0) + delta.yellow);
+        const nextRed = Math.max(0, (prev.redCount || 0) + delta.red);
+        return {
+          ...prev,
+          greenCount: nextGreen,
+          yellowCount: nextYellow,
+          redCount: nextRed,
+          redYellowCount: nextRed + nextYellow
+        };
+      });
     } catch (err) {
       console.error('Failed to quick update card status:', err);
       showNotice('error', 'Không thể cập nhật trạng thái thẻ. Vui lòng thử lại.');
@@ -602,7 +625,7 @@ const ReviewVaultPage = () => {
           setSessionIndex(nextIdx);
           setIsFlipped(false);
         }
-      }, 450);
+      }, 220);
     } catch (err) {
       console.error('Failed to rate card in session:', err);
       setColorRatingFeedback({

@@ -788,7 +788,7 @@ const isContainsKanji = (str) => {
 
       colorAdvanceTimerRef.current = setTimeout(() => {
         nextFlashcard();
-      }, 450);
+      }, 220);
     } catch (err) {
       console.error('Failed to save flashcard color progress:', err);
       setColorRatingFeedback({

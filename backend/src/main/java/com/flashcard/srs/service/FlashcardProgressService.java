@@ -33,6 +33,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -41,11 +42,13 @@ public class FlashcardProgressService {
 
     private static final Pattern CHAPTER_PATTERN = Pattern.compile("Ch[uư][oơ]ng\\s*(\\d+)", Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
     private static final Pattern LESSON_PATTERN = Pattern.compile("B[aà]i\\s*(\\d+)", Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    private static final long CATALOG_TOTALS_TTL_MS = 15 * 60 * 1000L;
 
     private final FlashcardProgressDataProvider progressDataProvider;
     private final FlashcardScheduleCalculator scheduleCalculator;
     private final VocabularyDataProvider vocabularyDataProvider;
     private final KnowledgeDataProvider knowledgeDataProvider;
+    private volatile CachedCatalogTotals cachedCatalogTotals;
 
     @Autowired
     public FlashcardProgressService(FlashcardProgressDataProvider progressDataProvider,
@@ -56,6 +59,17 @@ public class FlashcardProgressService {
         this.scheduleCalculator = scheduleCalculator;
         this.vocabularyDataProvider = vocabularyDataProvider;
         this.knowledgeDataProvider = knowledgeDataProvider;
+    }
+
+    @jakarta.annotation.PostConstruct
+    public void warmupCatalogTotals() {
+        CompletableFuture.runAsync(() -> {
+            try {
+                computeN3LessonCatalogTotals();
+            } catch (Exception ignored) {
+                // Warmup best-effort only
+            }
+        });
     }
 
     @Transactional
@@ -527,7 +541,29 @@ public class FlashcardProgressService {
     }
 
     private Map<LessonKey, Integer> computeN3LessonCatalogTotals() {
+        long nowMs = System.currentTimeMillis();
+        CachedCatalogTotals cached = this.cachedCatalogTotals;
+        if (cached != null && (nowMs - cached.loadedAtMs() < CATALOG_TOTALS_TTL_MS)) {
+            return cached.totals();
+        }
+
         Map<LessonKey, Integer> totals = new HashMap<>();
+        Map<String, Integer> fastCounts = progressDataProvider.countN3CatalogByLessonKey();
+        if (fastCounts != null) {
+            for (Map.Entry<String, Integer> entry : fastCounts.entrySet()) {
+                String[] parts = entry.getKey().split(":");
+                if (parts.length == 2) {
+                    try {
+                        totals.put(new LessonKey(Integer.parseInt(parts[0]), Integer.parseInt(parts[1])), entry.getValue());
+                    } catch (NumberFormatException ignored) {
+                        // ignore malformed key
+                    }
+                }
+            }
+            this.cachedCatalogTotals = new CachedCatalogTotals(Collections.unmodifiableMap(totals), nowMs);
+            return this.cachedCatalogTotals.totals();
+        }
+
         List<Vocabulary> n3Vocabs = vocabularyDataProvider.getByLevel("N3_COURSE");
         if (n3Vocabs != null) {
             for (Vocabulary v : n3Vocabs) {
@@ -554,7 +590,8 @@ public class FlashcardProgressService {
                 }
             }
         }
-        return totals;
+        this.cachedCatalogTotals = new CachedCatalogTotals(Collections.unmodifiableMap(totals), nowMs);
+        return this.cachedCatalogTotals.totals();
     }
 
     private void validateBucket(String bucket) {
@@ -675,5 +712,8 @@ public class FlashcardProgressService {
     }
 
     private record LessonMetadata(Integer chapterId, Integer lessonId, String lessonLabel) {
+    }
+
+    private record CachedCatalogTotals(Map<LessonKey, Integer> totals, long loadedAtMs) {
     }
 }

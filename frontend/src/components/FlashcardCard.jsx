@@ -174,7 +174,8 @@ const FlashcardCard = ({
 
     const isGrammarCard = word.cardType === 'GRAMMAR' || word.wordType === 'Grammar' || word.category === 'grammar' || Boolean(word.cau_truc || word.grammar);
 
-    if (!word.id || isNaN(Number(word.id)) || isGrammarCard) {
+    // Only call lazy AI enrichment when the learner actually flips the card to view the back
+    if (!flipped || !word.id || isNaN(Number(word.id)) || isGrammarCard) {
       setEnriched(word);
       setLoadingEnrich(false);
       return;
@@ -263,7 +264,7 @@ const FlashcardCard = ({
       active = false;
       if (pollInterval) clearInterval(pollInterval);
     };
-  }, [word?.id]);
+  }, [word?.id, flipped]);
 
   // Auto pronounce word when flashcard is flipped to back side
   useEffect(() => {

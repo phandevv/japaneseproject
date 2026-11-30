@@ -26,4 +26,8 @@ public interface FlashcardProgressDataProvider {
     Map<Long, Vocabulary> findVocabulariesByIds(Collection<Long> ids);
 
     Map<Long, GrammarCard> findGrammarCardsByIds(Collection<Long> ids);
+
+    default Map<String, Integer> countN3CatalogByLessonKey() {
+        return null;
+    }
 }
