@@ -8,6 +8,10 @@ import {
   getCanonicalFlashcardId,
   formatNextReviewVi
 } from '../src/utils/flashcardProgressUtils.js';
+import {
+  createBackgroundRatingQueue,
+  buildOptimisticProgress
+} from '../src/utils/backgroundRatingQueue.js';
 
 test('normalizeColorStatus normalizes valid statuses and rejects invalid ones', () => {
   assert.equal(normalizeColorStatus('green'), 'green');
@@ -84,4 +88,55 @@ test('formatNextReviewVi formats past, today, tomorrow, and future dates in Asia
   // Future > 1 day: 2026-05-14 00:00 +07:00 (2026-05-13T17:00:00Z)
   const futureFormatted = formatNextReviewVi('2026-05-13T17:00:00Z');
   assert.equal(futureFormatted, '14/05/2026');
+});
+
+test('createBackgroundRatingQueue executes tasks in strict FIFO order even when one fails', async () => {
+  const order = [];
+  const pendingHistory = [];
+  const errors = [];
+
+  const queue = createBackgroundRatingQueue({
+    onPendingChange: (c) => pendingHistory.push(c),
+    onTaskError: (err) => errors.push(err.message)
+  });
+
+  queue.enqueue(async () => {
+    await new Promise((r) => setTimeout(r, 15));
+    order.push('first');
+  });
+  queue.enqueue(async () => {
+    order.push('second-fail');
+    throw new Error('boom');
+  });
+  queue.enqueue(async () => {
+    order.push('third');
+  });
+
+  assert.equal(queue.getPendingCount(), 3);
+  await queue.flush();
+  assert.equal(queue.getPendingCount(), 0);
+  assert.deepEqual(order, ['first', 'second-fail', 'third']);
+  assert.deepEqual(errors, ['boom']);
+  assert.equal(pendingHistory.at(-1), 0);
+});
+
+test('buildOptimisticProgress computes immediate interval and counts', () => {
+  const g1 = buildOptimisticProgress(null, 'green');
+  assert.equal(g1.status, 'green');
+  assert.equal(g1.consecutiveCorrect, 1);
+  assert.equal(g1.nextIntervalLabel, '3 ngày');
+
+  const g2 = buildOptimisticProgress(g1, 'green');
+  assert.equal(g2.consecutiveCorrect, 2);
+  assert.equal(g2.nextIntervalLabel, '7 ngày');
+
+  const y = buildOptimisticProgress(g2, 'yellow');
+  assert.equal(y.status, 'yellow');
+  assert.equal(y.consecutiveCorrect, 0);
+  assert.equal(y.nextIntervalLabel, '1 ngày');
+
+  const r = buildOptimisticProgress(y, 'red');
+  assert.equal(r.status, 'red');
+  assert.equal(r.wrongCount, 1);
+  assert.equal(r.nextIntervalLabel, '10 phút');
 });

@@ -6,7 +6,8 @@ import {
   HelpCircle, AlertCircle, Volume2, Shuffle, Upload, FileText, Eye, EyeOff, Trash2, Flame, BookmarkCheck
 } from 'lucide-react';
 import { jlptN3Api, srsApi, vocabApi, grammarApi, flashcardProgressApi } from '../services/api';
-import { getCanonicalFlashcardId, formatNextReviewVi, STATUS_META } from '../utils/flashcardProgressUtils';
+import { getCanonicalFlashcardId, formatNextReviewVi } from '../utils/flashcardProgressUtils';
+import { createBackgroundRatingQueue, buildOptimisticProgress } from '../utils/backgroundRatingQueue';
 import { useAuth } from '../context/AuthContext';
 import FlashcardCard from '../components/FlashcardCard';
 import KanjiDetailModal from '../components/KanjiDetailModal';
@@ -264,8 +265,15 @@ const JlptN3Page = ({ chapterParam, lessonParam }) => {
   const [colorProgressMap, setColorProgressMap] = useState({});
   const [colorRatingLoading, setColorRatingLoading] = useState(false);
   const [colorRatingFeedback, setColorRatingFeedback] = useState(null);
+  const [pendingSyncCount, setPendingSyncCount] = useState(0);
   const [vaultStatsSummary, setVaultStatsSummary] = useState(null);
   const colorAdvanceTimerRef = useRef(null);
+  const ratingQueueRef = useRef(null);
+  if (!ratingQueueRef.current) {
+    ratingQueueRef.current = createBackgroundRatingQueue({
+      onPendingChange: (count) => setPendingSyncCount(count)
+    });
+  }
 
   // List View Sub-Tab State
   const [listSubTab, setListSubTab] = useState('vocab'); // 'kanji' | 'vocab' | 'grammar'
@@ -730,8 +738,8 @@ const isContainsKanji = (str) => {
     return counts;
   }, [defaultFlashcardItems, colorProgressMap]);
 
-  const handleRateColor = useCallback(async (colorKey) => {
-    if (!currentFlashcardWord || colorRatingLoading) return;
+  const handleRateColor = useCallback((colorKey) => {
+    if (!currentFlashcardWord) return;
     if (!user) {
       setColorRatingFeedback({
         type: 'error',
@@ -753,52 +761,62 @@ const isContainsKanji = (str) => {
       colorAdvanceTimerRef.current = null;
     }
 
-    setColorRatingLoading(true);
-    setColorRatingFeedback(null);
-    try {
-      const saved = await flashcardProgressApi.rateCard({
-        flashcardId: canonical.flashcardId,
-        cardType: canonical.cardType,
-        sourceId: canonical.sourceId,
-        chapterId: selectedChapter,
-        lessonId: selectedLesson,
-        lessonLabel: `Chương ${selectedChapter} - Bài ${selectedLesson}`,
-        status: colorKey
-      });
+    const flashcardId = canonical.flashcardId;
+    const prevSnapshot = colorProgressMap[flashcardId] || null;
+    const optimistic = buildOptimisticProgress(prevSnapshot, colorKey);
 
-      setColorProgressMap((prev) => ({
-        ...prev,
-        [canonical.flashcardId]: saved
-      }));
+    // 1. Optimistically update local progress map and advance immediately (0ms wait)
+    setColorProgressMap((prev) => ({
+      ...prev,
+      [flashcardId]: optimistic
+    }));
+    setColorRatingLoading(false);
+    nextFlashcard();
 
-      // Keep legacy SRS counters in sync silently
-      const srsQuality = colorKey === 'green' ? 3 : colorKey === 'yellow' ? 2 : 1;
-      if (canonical.cardType === 'GRAMMAR') {
-        srsApi.reviewGrammar(canonical.sourceId, srsQuality).catch(() => {});
-      } else {
-        srsApi.reviewWord(canonical.sourceId, srsQuality).catch(() => {});
+    const payload = {
+      flashcardId,
+      cardType: canonical.cardType,
+      sourceId: canonical.sourceId,
+      chapterId: selectedChapter,
+      lessonId: selectedLesson,
+      lessonLabel: `Chương ${selectedChapter} - Bài ${selectedLesson}`,
+      status: colorKey
+    };
+
+    // 2. Enqueue background persistence in strict FIFO order
+    ratingQueueRef.current.enqueue(async () => {
+      try {
+        const saved = await flashcardProgressApi.rateCard(payload);
+        if (saved) {
+          setColorProgressMap((prev) => ({
+            ...prev,
+            [flashcardId]: saved
+          }));
+        }
+        const srsQuality = colorKey === 'green' ? 3 : colorKey === 'yellow' ? 2 : 1;
+        if (canonical.cardType === 'GRAMMAR') {
+          srsApi.reviewGrammar(canonical.sourceId, srsQuality).catch(() => {});
+        } else {
+          srsApi.reviewWord(canonical.sourceId, srsQuality).catch(() => {});
+        }
+      } catch (err) {
+        console.error('Background save failed for flashcard:', flashcardId, err);
+        setColorProgressMap((prev) => {
+          const next = { ...prev };
+          if (prevSnapshot) {
+            next[flashcardId] = prevSnapshot;
+          } else {
+            delete next[flashcardId];
+          }
+          return next;
+        });
+        setColorRatingFeedback({
+          type: 'error',
+          message: err?.response?.data?.error || 'Lưu ngầm thất bại cho thẻ vừa đánh giá, vui lòng thử lại!'
+        });
       }
-
-      const meta = STATUS_META[colorKey];
-      const nextHint = saved?.nextIntervalLabel ? ` • Ôn lại: ${saved.nextIntervalLabel}` : '';
-      setColorRatingFeedback({
-        type: 'success',
-        message: `Đã lưu ${meta?.shortLabel || colorKey} (${meta?.label || ''})${nextHint}`
-      });
-
-      colorAdvanceTimerRef.current = setTimeout(() => {
-        nextFlashcard();
-      }, 220);
-    } catch (err) {
-      console.error('Failed to save flashcard color progress:', err);
-      setColorRatingFeedback({
-        type: 'error',
-        message: err?.response?.data?.error || 'Không thể lưu tiến độ thẻ. Vui lòng thử lại!'
-      });
-    } finally {
-      setColorRatingLoading(false);
-    }
-  }, [currentFlashcardWord, colorRatingLoading, user, selectedChapter, selectedLesson, nextFlashcard]);
+    });
+  }, [currentFlashcardWord, colorProgressMap, user, selectedChapter, selectedLesson, nextFlashcard]);
 
   // Keyboard shortcuts inside Lesson Flashcard Tab
   useEffect(() => {
@@ -1992,6 +2010,11 @@ const isContainsKanji = (str) => {
                         <span style={{ fontSize: '0.76rem', padding: '2px 9px', borderRadius: '12px', background: 'rgba(239, 68, 68, 0.14)', color: '#ef4444', fontWeight: 700 }}>
                           Đỏ: {lessonColorSummary.red}
                         </span>
+                        {pendingSyncCount > 0 && (
+                          <span style={{ fontSize: '0.74rem', padding: '2px 9px', borderRadius: '12px', background: 'rgba(59, 130, 246, 0.14)', color: '#3b82f6', fontWeight: 700 }}>
+                            ⏳ Đang lưu ngầm ({pendingSyncCount})
+                          </span>
+                        )}
                         <button
                           type="button"
                           onClick={() => navigate('/review-vault')}

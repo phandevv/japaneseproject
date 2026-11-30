@@ -34,9 +34,9 @@ import {
 import {
   buildReviewQueue,
   scheduleRedRetryInSession,
-  pickNextSessionIndex,
-  getIntervalDescription
+  pickNextSessionIndex
 } from '../utils/reviewSessionScheduler';
+import { createBackgroundRatingQueue, buildOptimisticProgress } from '../utils/backgroundRatingQueue';
 import '../styles/ReviewVaultPage.css';
 
 const PAGE_SIZE = 12;
@@ -199,7 +199,6 @@ const ReviewVaultPage = () => {
   const [cardTypeFilter, setCardTypeFilter] = useState('all'); // 'all' | 'VOCAB' | 'KANJI' | 'GRAMMAR'
   const [searchQuery, setSearchQuery] = useState('');
   const [currentPage, setCurrentPage] = useState(1);
-  const [quickUpdatingId, setQuickUpdatingId] = useState(null);
   const [vaultNotice, setVaultNotice] = useState(null); // { type: 'info' | 'error', text: string }
 
   // Active Review Session State
@@ -218,9 +217,16 @@ const ReviewVaultPage = () => {
   const [endingSession, setEndingSession] = useState(false);
   const [deferredRedCount, setDeferredRedCount] = useState(0);
   const [launchingSession, setLaunchingSession] = useState(false);
+  const [pendingSyncCount, setPendingSyncCount] = useState(0);
 
   const advanceTimerRef = useRef(null);
   const noticeTimerRef = useRef(null);
+  const ratingQueueRef = useRef(null);
+  if (!ratingQueueRef.current) {
+    ratingQueueRef.current = createBackgroundRatingQueue({
+      onPendingChange: (count) => setPendingSyncCount(count)
+    });
+  }
 
   const clearPendingTimers = useCallback(() => {
     if (advanceTimerRef.current) {
@@ -495,154 +501,183 @@ const ReviewVaultPage = () => {
     launchBucketSession(bucketId);
   }, [launchBucketSession]);
 
-  // Quick 1-click status update directly from card list
-  const handleQuickListRate = async (e, item, newStatus) => {
+  // Quick 1-click status update directly from card list (optimistic + background queue)
+  const handleQuickListRate = (e, item, newStatus) => {
     e.stopPropagation();
     const id = item.progress.flashcardId;
     const oldStatus = item.progress.status;
-    if (quickUpdatingId || oldStatus === newStatus) return;
+    if (oldStatus === newStatus) return;
 
-    setQuickUpdatingId(id);
-    try {
-      const updated = await flashcardProgressApi.rateCard(buildRatingPayload(item, newStatus));
-      setVaultItems((prev) => {
-        if (activeTab === 'red' || activeTab === 'yellow' || activeTab === 'green') {
-          return prev.filter((entry) => entry.progress.flashcardId !== id);
-        }
-        return prev.map((entry) => {
-          if (entry.progress.flashcardId !== id) return entry;
-          return {
-            ...entry,
-            progress: {
-              ...entry.progress,
-              ...(updated || {}),
-              status: newStatus
-            }
-          };
-        });
-      });
+    const prevVaultSnapshot = vaultItems;
+    const prevStatsSnapshot = stats;
+    const optimisticProg = buildOptimisticProgress(item.progress, newStatus);
+    const payload = buildRatingPayload(item, newStatus);
 
-      setStats((prev) => {
-        if (!prev) return prev;
-        const delta = { green: 0, yellow: 0, red: 0 };
-        if (oldStatus && delta[oldStatus] !== undefined) delta[oldStatus] -= 1;
-        if (newStatus && delta[newStatus] !== undefined) delta[newStatus] += 1;
-        const nextGreen = Math.max(0, (prev.greenCount || 0) + delta.green);
-        const nextYellow = Math.max(0, (prev.yellowCount || 0) + delta.yellow);
-        const nextRed = Math.max(0, (prev.redCount || 0) + delta.red);
+    setVaultItems((prev) => {
+      if (activeTab === 'red' || activeTab === 'yellow' || activeTab === 'green') {
+        return prev.filter((entry) => entry.progress.flashcardId !== id);
+      }
+      return prev.map((entry) => {
+        if (entry.progress.flashcardId !== id) return entry;
         return {
-          ...prev,
-          greenCount: nextGreen,
-          yellowCount: nextYellow,
-          redCount: nextRed,
-          redYellowCount: nextRed + nextYellow
+          ...entry,
+          progress: {
+            ...entry.progress,
+            ...optimisticProg,
+            status: newStatus
+          }
         };
       });
-    } catch (err) {
-      console.error('Failed to quick update card status:', err);
-      showNotice('error', 'Không thể cập nhật trạng thái thẻ. Vui lòng thử lại.');
-    } finally {
-      setQuickUpdatingId(null);
-    }
+    });
+
+    setStats((prev) => {
+      if (!prev) return prev;
+      const delta = { green: 0, yellow: 0, red: 0 };
+      if (oldStatus && delta[oldStatus] !== undefined) delta[oldStatus] -= 1;
+      if (newStatus && delta[newStatus] !== undefined) delta[newStatus] += 1;
+      const nextGreen = Math.max(0, (prev.greenCount || 0) + delta.green);
+      const nextYellow = Math.max(0, (prev.yellowCount || 0) + delta.yellow);
+      const nextRed = Math.max(0, (prev.redCount || 0) + delta.red);
+      return {
+        ...prev,
+        greenCount: nextGreen,
+        yellowCount: nextYellow,
+        redCount: nextRed,
+        redYellowCount: nextRed + nextYellow
+      };
+    });
+
+    ratingQueueRef.current.enqueue(async () => {
+      try {
+        const updated = await flashcardProgressApi.rateCard(payload);
+        if (updated) {
+          setVaultItems((prev) =>
+            prev.map((entry) =>
+              entry.progress.flashcardId === id
+                ? { ...entry, progress: { ...entry.progress, ...updated } }
+                : entry
+            )
+          );
+        }
+      } catch (err) {
+        console.error('Failed to quick update card status in background:', err);
+        setVaultItems(prevVaultSnapshot);
+        setStats(prevStatsSnapshot);
+        showNotice('error', 'Không thể lưu trạng thái thẻ vừa chọn. Đã hoàn tác lại trạng thái cũ.');
+      }
+    });
   };
 
-  // Active session rating handler
+  // Active session rating handler (0ms instant advance + sequential background queue)
   const currentSessionItem = sessionQueue[sessionIndex] || null;
 
   const handleRateInSession = useCallback(async (colorKey) => {
-    if (!currentSessionItem || colorRatingLoading) return;
+    if (!currentSessionItem) return;
     clearPendingTimers();
-    setColorRatingLoading(true);
     setColorRatingFeedback(null);
+    setColorRatingLoading(false);
 
     const flashcardId = currentSessionItem.progress.flashcardId;
+    const oldStatus = currentSessionItem.progress.status;
+    const optimisticProg = buildOptimisticProgress(currentSessionItem.progress, colorKey);
+    const payload = buildRatingPayload(currentSessionItem, colorKey);
 
-    try {
-      const updatedProgress = await flashcardProgressApi.rateCard(
-        buildRatingPayload(currentSessionItem, colorKey)
-      );
-
-      // Track session breakdown & red card set
-      setSessionRatingsById((prev) => ({ ...prev, [flashcardId]: colorKey }));
-      setSessionRedIds((prev) => {
-        const next = new Set(prev);
-        if (colorKey === 'red') {
-          next.add(flashcardId);
-        } else {
-          next.delete(flashcardId);
-        }
-        return next;
-      });
-
-      const updatedItem = {
-        ...currentSessionItem,
-        completed: true,
-        progress: {
-          ...currentSessionItem.progress,
-          ...(updatedProgress || {}),
-          status: colorKey
-        }
-      };
-
-      let nextQueue = sessionQueue.map((entry, idx) =>
-        idx === sessionIndex ? updatedItem : entry
-      );
-
+    // 1. Update session state & breakdown immediately (0ms)
+    setSessionRatingsById((prev) => ({ ...prev, [flashcardId]: colorKey }));
+    setSessionRedIds((prev) => {
+      const next = new Set(prev);
       if (colorKey === 'red') {
-        const beforeLen = nextQueue.length;
-        nextQueue = scheduleRedRetryInSession(nextQueue, sessionIndex, updatedItem, RED_RETRY_DELAY_MS);
-        if (nextQueue.length > beforeLen) {
-          setRedRetriesScheduled((c) => c + 1);
-        }
-        setColorRatingFeedback({
-          type: 'success',
-          message: 'Đã lưu Đỏ (Chưa nhớ) — sẽ nhắc lại sau 10 phút trong phiên'
-        });
-      } else if (colorKey === 'yellow') {
-        setColorRatingFeedback({
-          type: 'success',
-          message: 'Đã lưu Vàng (Chưa chắc) — ôn lại vào ngày mai'
-        });
+        next.add(flashcardId);
       } else {
-        const desc = getIntervalDescription('green', updatedProgress?.consecutiveCorrect ?? 1);
-        setColorRatingFeedback({
-          type: 'success',
-          message: `Đã lưu Xanh (Đã nhớ) — ôn lại sau ${desc}`
-        });
+        next.delete(flashcardId);
       }
+      return next;
+    });
 
-      setSessionQueue(nextQueue);
+    setStats((prev) => {
+      if (!prev || oldStatus === colorKey) return prev;
+      const delta = { green: 0, yellow: 0, red: 0 };
+      if (oldStatus && delta[oldStatus] !== undefined) delta[oldStatus] -= 1;
+      if (colorKey && delta[colorKey] !== undefined) delta[colorKey] += 1;
+      const nextGreen = Math.max(0, (prev.greenCount || 0) + delta.green);
+      const nextYellow = Math.max(0, (prev.yellowCount || 0) + delta.yellow);
+      const nextRed = Math.max(0, (prev.redCount || 0) + delta.red);
+      return {
+        ...prev,
+        greenCount: nextGreen,
+        yellowCount: nextYellow,
+        redCount: nextRed,
+        redYellowCount: nextRed + nextYellow
+      };
+    });
 
-      const nextIdx = pickNextSessionIndex(nextQueue, sessionIndex, Date.now());
+    const updatedItem = {
+      ...currentSessionItem,
+      completed: true,
+      progress: {
+        ...currentSessionItem.progress,
+        ...optimisticProg,
+        status: colorKey
+      }
+    };
 
-      advanceTimerRef.current = setTimeout(() => {
-        setColorRatingFeedback(null);
-        if (nextIdx === -1) {
-          setSessionPhase('summary');
-          loadStats();
-          loadVaultCards();
-        } else {
-          setSessionIndex(nextIdx);
-          setIsFlipped(false);
+    let nextQueue = sessionQueue.map((entry, idx) =>
+      idx === sessionIndex ? updatedItem : entry
+    );
+
+    if (colorKey === 'red') {
+      const beforeLen = nextQueue.length;
+      nextQueue = scheduleRedRetryInSession(nextQueue, sessionIndex, updatedItem, RED_RETRY_DELAY_MS);
+      if (nextQueue.length > beforeLen) {
+        setRedRetriesScheduled((c) => c + 1);
+      }
+    }
+
+    setSessionQueue(nextQueue);
+    const nextIdx = pickNextSessionIndex(nextQueue, sessionIndex, Date.now());
+
+    // 2. Queue API persistence in background (strict FIFO)
+    ratingQueueRef.current.enqueue(async () => {
+      try {
+        const updatedProgress = await flashcardProgressApi.rateCard(payload);
+        if (updatedProgress) {
+          setSessionQueue((prev) =>
+            prev.map((entry) =>
+              entry.progress.flashcardId === flashcardId
+                ? { ...entry, progress: { ...entry.progress, ...updatedProgress } }
+                : entry
+            )
+          );
         }
-      }, 220);
-    } catch (err) {
-      console.error('Failed to rate card in session:', err);
-      setColorRatingFeedback({
-        type: 'error',
-        message: getErrorMessage(err, 'Lỗi khi lưu đánh giá, vui lòng thử lại!')
-      });
-    } finally {
-      setColorRatingLoading(false);
+      } catch (err) {
+        console.error('Background session rating failed:', err);
+        showNotice('error', getErrorMessage(err, 'Lỗi khi lưu ngầm một thẻ trong phiên ôn.'));
+      }
+    });
+
+    // 3. Advance immediately to next card; only flush queue when finishing the final card
+    if (nextIdx === -1) {
+      setColorRatingLoading(true);
+      try {
+        await ratingQueueRef.current.flush();
+      } finally {
+        setColorRatingLoading(false);
+        setSessionPhase('summary');
+        loadStats();
+        loadVaultCards();
+      }
+    } else {
+      setSessionIndex(nextIdx);
+      setIsFlipped(false);
     }
   }, [
     currentSessionItem,
-    colorRatingLoading,
     clearPendingTimers,
     sessionQueue,
     sessionIndex,
     loadStats,
-    loadVaultCards
+    loadVaultCards,
+    showNotice
   ]);
 
   const goToPrevCard = useCallback(() => {
@@ -677,6 +712,7 @@ const ReviewVaultPage = () => {
     setEndingSession(true);
     const redIds = Array.from(sessionRedIds);
     try {
+      await ratingQueueRef.current.flush();
       if (redIds.length > 0) {
         await flashcardProgressApi.deferRedCards(redIds);
         setDeferredRedCount(redIds.length);
@@ -842,6 +878,11 @@ const ReviewVaultPage = () => {
               {isRetryCard && (
                 <span className="rvp-session-retry-pill">
                   <Clock size={13} /> Ôn lại thẻ Đỏ (10 phút)
+                </span>
+              )}
+              {pendingSyncCount > 0 && (
+                <span className="rvp-session-badge">
+                  ⏳ Đang lưu ngầm ({pendingSyncCount})
                 </span>
               )}
             </div>
@@ -1287,7 +1328,6 @@ const ReviewVaultPage = () => {
                   const nextReviewText = formatNextReviewVi(progress.nextReviewAt) || 'Chưa lên lịch';
                   const typeLabel = CARD_TYPE_LABELS[progress.cardType] || 'Từ vựng';
                   const speakTarget = card.hiragana || card.kanji;
-                  const isQuickBusy = quickUpdatingId === progress.flashcardId;
 
                   return (
                     <article
@@ -1358,7 +1398,6 @@ const ReviewVaultPage = () => {
                               <button
                                 key={key}
                                 type="button"
-                                disabled={isQuickBusy}
                                 className={`rvp-quick-dot-btn is-${key}${selected ? ' is-selected' : ''}`}
                                 onClick={(e) => handleQuickListRate(e, item, key)}
                                 title={`Đánh dấu ${opt.shortLabel} (${opt.label})`}
