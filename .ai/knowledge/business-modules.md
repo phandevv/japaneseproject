@@ -147,3 +147,18 @@ Tài liệu này chi tiết hóa các module nghiệp vụ lớn trong dự án 
   * **SM-2 Invariant**: Bảo lưu tuyệt đối `is_learned = true` khi đánh giá chất lượng < 3.
   * **Tabs phân loại**: All (79 mẫu), Critical TOP 20 (>= 7 lần), N3 Thuần túy, N4 hay ra đề N3, Cần ôn hôm nay (SRS Due).
   * **Tương tác**: Phím tắt bàn phím (Space để lật, ArrowLeft/Right chuyển thẻ, 1-4 chấm điểm SRS, TTS phát âm).
+
+---
+
+## 11. Module Flashcard Xanh – Vàng – Đỏ & Kho Ôn Tập Thông Minh (Flashcard Color Progress & Review Vault)
+* **Mục tiêu**: Cho phép người học đánh giá mức độ ghi nhớ trực tiếp trên flashcard (từ vựng, Kanji, ngữ pháp) theo 3 trạng thái **Xanh (Đã nhớ)**, **Vàng (Chưa chắc)**, **Đỏ (Chưa nhớ)** và ôn tập tập trung tại trang **Kho ôn tập** (`/review-vault`).
+* **Lớp tham gia**:
+  * Controller: `FlashcardProgressController` (`/api/flashcard-progress/**`)
+  * Services: `FlashcardProgressService`, `FlashcardScheduleCalculator` (xử lý lịch ôn theo `Asia/Ho_Chi_Minh`)
+  * Provider & Repository: `FlashcardProgressDataProvider`, `FlashcardProgressJpaDataProvider`, `FlashcardProgressMongoDataProvider`, `UserFlashcardProgressRepository`, `UserFlashcardProgressMongoRepository`
+  * Model/Document & Migration: `UserFlashcardProgress`, `UserFlashcardProgressDoc`, `FlashcardColorStatus`, `V37__create_user_flashcard_progress.sql`
+  * Frontend: `FlashcardCard.jsx`, `JlptN3Page.jsx`, `FlashcardPage.jsx`, `ReviewVaultPage.jsx`, `ReviewVaultStats.jsx`, `flashcardProgressUtils.js`, `reviewSessionScheduler.js`, `Sidebar.jsx`, `api.js` (`flashcardProgressApi`)
+* **Quy tắc lập lịch (`Asia/Ho_Chi_Minh`)**:
+  * **Xanh (Green)**: Tăng `consecutive_correct`, lịch ôn 3 → 7 → 14 → 30 ngày.
+  * **Vàng (Yellow)**: Đặt `consecutive_correct = 0`, lịch ôn 1 ngày sau.
+  * **Đỏ (Red)**: Tăng `wrong_count`, đặt `consecutive_correct = 0`, nhắc lại sau 10 phút trong phiên hiện tại hoặc chuyển sang ngày hôm sau khi kết thúc phiên. Không tự động đổi màu khi đến hạn.

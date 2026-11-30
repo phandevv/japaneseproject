@@ -760,4 +760,17 @@ Tài liệu này đặc tả toàn bộ danh sách REST API endpoints được x
   }
   ```
 
+---
+
+## 12. Module Flashcard Xanh – Vàng – Đỏ & Kho Ôn Tập Thông Minh (`FlashcardProgressController`)
+
+Tất cả endpoint dưới `/api/flashcard-progress/*` yêu cầu JWT Token và cô lập dữ liệu nghiêm ngặt theo `user.getId()`.
+
+* `POST /api/flashcard-progress/rate`: Lưu hoặc cập nhật trạng thái `green | yellow | red` cho một flashcard (`VOCAB:<id>`, `KANJI:<id>`, `GRAMMAR:<id>`), tự động tính `nextReviewAt` theo múi giờ `Asia/Ho_Chi_Minh` (Xanh: 3 → 7 → 14 → 30 ngày; Vàng: 1 ngày; Đỏ: 10 phút trong phiên).
+* `POST /api/flashcard-progress/defer-red`: Chuyển các thẻ `red` đang ôn dở trong phiên sang đầu ngày hôm sau (`Asia/Ho_Chi_Minh`) khi kết thúc phiên.
+* `GET /api/flashcard-progress/map`: Trả về map tiến độ theo `chapterId`, `lessonId` hoặc danh sách `flashcardIds`.
+* `GET /api/flashcard-progress/cards`: Truy vấn danh sách thẻ trong Kho ôn tập có phân trang, hỗ trợ lọc `bucket` (`due`, `red`, `yellow`, `green`, `red_yellow`, `all`), `status`, `chapterId`, `lessonId`, `cardType` và hydrate nội dung thẻ theo batch.
+* `GET /api/flashcard-progress/stats`: Trả về tổng số thẻ đã học, số thẻ Xanh/Vàng/Đỏ, số thẻ đến hạn hôm nay, số thẻ đã ôn hôm nay và tiến độ chi tiết theo từng bài học (`lessonStats`).
+
+
 

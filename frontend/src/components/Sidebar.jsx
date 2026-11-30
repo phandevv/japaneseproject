@@ -1,4 +1,4 @@
-import { BookOpen, ChevronLeft, ChevronRight, Cpu, Database, Home, Layers, Loader, LogIn, LogOut, MessageSquare, Palette, Search, ShieldCheck, Upload, LifeBuoy, Gamepad2, Sun, RefreshCw, Trophy, FileText, Sparkles, GraduationCap, X, Award, Flame } from "lucide-react";
+import { BookOpen, ChevronLeft, ChevronRight, Cpu, Database, Home, Layers, Loader, LogIn, LogOut, MessageSquare, Palette, Search, ShieldCheck, Upload, LifeBuoy, Gamepad2, Sun, RefreshCw, Trophy, FileText, Sparkles, GraduationCap, X, Award, Flame, BookmarkCheck } from "lucide-react";
 import { useRef, useState } from "react";
 import { useLanguage } from "../context/LanguageContext";
 import { useTheme } from "../context/ThemeContext";
@@ -144,6 +144,14 @@ const Sidebar = ({ isCollapsed, onToggleCollapse, isMobileOpen, onCloseMobile, c
           </button>
 
           <div className="sidebar-section-label" style={{ marginTop: '10px' }}>Ôn tập</div>
+          <button
+            className={`sidebar-link${currentPage === "review-vault" ? " active" : ""}`}
+            onClick={() => handleNavClick("review-vault")}
+            title="Kho ôn tập thông minh Xanh - Vàng - Đỏ"
+          >
+            <BookmarkCheck size={17} color="#10b981" />
+            <span>Kho ôn tập</span>
+          </button>
           <button
             className={`sidebar-link${currentPage === "review-morning" ? " active" : ""}`}
             onClick={() => handleNavClick("review-morning")}

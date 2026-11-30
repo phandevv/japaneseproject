@@ -36,6 +36,7 @@ const HighFrequencyGrammarFlashcardPage = lazy(() => import('./pages/HighFrequen
 const MockExamListPage = lazy(() => import('./pages/MockExamListPage'));
 const MockExamRunnerPage = lazy(() => import('./pages/MockExamRunnerPage'));
 const MockExamResultPage = lazy(() => import('./pages/MockExamResultPage'));
+const ReviewVaultPage = lazy(() => import('./pages/ReviewVaultPage'));
 
 const getTodayKey = () => new Date().toISOString().slice(0, 10);
 
@@ -152,6 +153,7 @@ function App() {
     if (path === '/review/morning') return 'review-morning';
     if (path === '/review/today') return 'review-today';
     if (path === '/master-review') return 'master-review';
+    if (path === '/review-vault' || path === '/kho-on-tap') return 'review-vault';
 
     return 'home';
   };
@@ -190,6 +192,7 @@ function App() {
       case 'review-morning': navigate('/review/morning'); break;
       case 'review-today': navigate('/review/today'); break;
       case 'master-review': navigate('/master-review'); break;
+      case 'review-vault': navigate('/review-vault'); break;
       case 'study-stats': navigate('/study-stats'); break;
       default: navigate('/');
     }
@@ -416,6 +419,12 @@ function App() {
         ) : (
           <AuthPage onCancel={() => navigate('/')} onSuccess={handleLoginSuccess} />
         );
+      case 'review-vault':
+        return isAuthenticated ? (
+          <ReviewVaultPage />
+        ) : (
+          <AuthPage onCancel={() => navigate('/')} onSuccess={handleLoginSuccess} />
+        );
       case 'study-stats':
         return isAuthenticated ? (
           <StudyStatsPage />
@@ -505,6 +514,12 @@ function App() {
         return {
           title: 'Hội Thoại Với Gia Sư AI | SIRO NIHONGO',
           description: 'Luyện giao tiếp tiếng Nhật phản xạ tự nhiên như người bản xứ cùng trợ lý gia sư trí tuệ nhân tạo.',
+          ogImage: 'https://phandeptrai.id.vn/assets/siro_logo.png'
+        };
+      case 'review-vault':
+        return {
+          title: 'Kho Ôn Tập Thông Minh (Xanh - Vàng - Đỏ) | SIRO NIHONGO',
+          description: 'Quản lý tiến độ flashcard theo trạng thái Xanh - Vàng - Đỏ, lọc theo bài học và ôn tập giãn cách thông minh.',
           ogImage: 'https://phandeptrai.id.vn/assets/siro_logo.png'
         };
       default:

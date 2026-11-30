@@ -103,7 +103,8 @@ public class SecurityConfig {
                 // ── AI Exercise (Translation Practice + Grading) ─────────────────────────────
                 .requestMatchers("/api/ai/exercise/**").authenticated()
 
-                // ── Study Queue & Achievements ──────────────────────────────────────────────
+                // ── Study Queue, Flashcard Progress & Achievements ──────────────────────────
+                .requestMatchers("/api/flashcard-progress/**").authenticated()
                 .requestMatchers("/api/study/**").authenticated()
                 .requestMatchers("/api/achievements/**").authenticated()
 

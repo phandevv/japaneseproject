@@ -3,9 +3,10 @@ import { useNavigate, useLocation } from 'react-router-dom';
 import { 
   BookOpen, CheckCircle, XCircle, ChevronRight, ChevronLeft, RotateCcw, 
   Trophy, ArrowLeft, ArrowRight, Play, Sparkles, Layers, List, Award, 
-  HelpCircle, AlertCircle, Volume2, Shuffle, Upload, FileText, Eye, EyeOff, Trash2, Flame
+  HelpCircle, AlertCircle, Volume2, Shuffle, Upload, FileText, Eye, EyeOff, Trash2, Flame, BookmarkCheck
 } from 'lucide-react';
-import { jlptN3Api, srsApi, vocabApi, grammarApi } from '../services/api';
+import { jlptN3Api, srsApi, vocabApi, grammarApi, flashcardProgressApi } from '../services/api';
+import { getCanonicalFlashcardId, formatNextReviewVi, STATUS_META } from '../utils/flashcardProgressUtils';
 import { useAuth } from '../context/AuthContext';
 import FlashcardCard from '../components/FlashcardCard';
 import KanjiDetailModal from '../components/KanjiDetailModal';
@@ -260,6 +261,11 @@ const JlptN3Page = ({ chapterParam, lessonParam }) => {
   const [flashcardCategory, setFlashcardCategory] = useState('all'); // 'all' | 'kanji' | 'vocab' | 'grammar'
   const [currentFlashcardIndex, setCurrentFlashcardIndex] = useState(0);
   const [isFlipped, setIsFlipped] = useState(false);
+  const [colorProgressMap, setColorProgressMap] = useState({});
+  const [colorRatingLoading, setColorRatingLoading] = useState(false);
+  const [colorRatingFeedback, setColorRatingFeedback] = useState(null);
+  const [vaultStatsSummary, setVaultStatsSummary] = useState(null);
+  const colorAdvanceTimerRef = useRef(null);
 
   // List View Sub-Tab State
   const [listSubTab, setListSubTab] = useState('vocab'); // 'kanji' | 'vocab' | 'grammar'
@@ -639,7 +645,48 @@ const isContainsKanji = (str) => {
   useEffect(() => {
     setCurrentFlashcardIndex(0);
     setIsFlipped(false);
+    setColorRatingFeedback(null);
   }, [flashcardCategory, selectedChapter, selectedLesson]);
+
+  // Cleanup color advance timer on unmount
+  useEffect(() => {
+    return () => {
+      if (colorAdvanceTimerRef.current) {
+        clearTimeout(colorAdvanceTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Load Review Vault summary stats on overview
+  useEffect(() => {
+    if (!user || phase !== 'overview') return;
+    let cancelled = false;
+    flashcardProgressApi.getStats()
+      .then((res) => {
+        if (!cancelled) setVaultStatsSummary(res || null);
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [user, phase]);
+
+  // Load Green-Yellow-Red progress map for active lesson
+  useEffect(() => {
+    if (!user || phase !== 'lesson' || !selectedChapter || !selectedLesson) {
+      setColorProgressMap({});
+      return;
+    }
+    let cancelled = false;
+    flashcardProgressApi.getProgressMap({ chapterId: selectedChapter, lessonId: selectedLesson })
+      .then((map) => {
+        if (!cancelled && map && typeof map === 'object') {
+          setColorProgressMap(map);
+        }
+      })
+      .catch((err) => {
+        console.error('Failed to load lesson color progress:', err);
+      });
+    return () => { cancelled = true; };
+  }, [user, phase, selectedChapter, selectedLesson]);
 
   // Single button toggle: Switches between Shuffle and Default
   const toggleShuffle = () => {
@@ -650,17 +697,137 @@ const isContainsKanji = (str) => {
   };
 
   // Handle Flashcard Navigation
-  const nextFlashcard = () => {
+  const nextFlashcard = useCallback(() => {
     if (flashcardItems.length === 0) return;
     setIsFlipped(false);
+    setColorRatingFeedback(null);
     setCurrentFlashcardIndex(prev => (prev + 1) % flashcardItems.length);
-  };
+  }, [flashcardItems.length]);
 
-  const prevFlashcard = () => {
+  const prevFlashcard = useCallback(() => {
     if (flashcardItems.length === 0) return;
     setIsFlipped(false);
+    setColorRatingFeedback(null);
     setCurrentFlashcardIndex(prev => (prev - 1 + flashcardItems.length) % flashcardItems.length);
-  };
+  }, [flashcardItems.length]);
+
+  const currentCanonicalCard = useMemo(() => {
+    return getCanonicalFlashcardId(currentFlashcardWord);
+  }, [currentFlashcardWord]);
+
+  const currentColorProgress = useMemo(() => {
+    if (!currentCanonicalCard?.flashcardId) return null;
+    return colorProgressMap[currentCanonicalCard.flashcardId] || null;
+  }, [colorProgressMap, currentCanonicalCard]);
+
+  const lessonColorSummary = useMemo(() => {
+    const counts = { green: 0, yellow: 0, red: 0 };
+    defaultFlashcardItems.forEach((item) => {
+      const c = getCanonicalFlashcardId(item);
+      const st = c?.flashcardId ? colorProgressMap[c.flashcardId]?.status : null;
+      if (st && counts[st] !== undefined) counts[st] += 1;
+    });
+    return counts;
+  }, [defaultFlashcardItems, colorProgressMap]);
+
+  const handleRateColor = useCallback(async (colorKey) => {
+    if (!currentFlashcardWord || colorRatingLoading) return;
+    if (!user) {
+      setColorRatingFeedback({
+        type: 'error',
+        message: 'Vui lòng đăng nhập để lưu tiến độ Xanh - Vàng - Đỏ vào tài khoản!'
+      });
+      return;
+    }
+    const canonical = getCanonicalFlashcardId(currentFlashcardWord);
+    if (!canonical || !canonical.sourceId) {
+      setColorRatingFeedback({
+        type: 'error',
+        message: 'Không xác định được mã thẻ để lưu tiến độ.'
+      });
+      return;
+    }
+
+    if (colorAdvanceTimerRef.current) {
+      clearTimeout(colorAdvanceTimerRef.current);
+      colorAdvanceTimerRef.current = null;
+    }
+
+    setColorRatingLoading(true);
+    setColorRatingFeedback(null);
+    try {
+      const saved = await flashcardProgressApi.rateCard({
+        flashcardId: canonical.flashcardId,
+        cardType: canonical.cardType,
+        sourceId: canonical.sourceId,
+        chapterId: selectedChapter,
+        lessonId: selectedLesson,
+        lessonLabel: `Chương ${selectedChapter} - Bài ${selectedLesson}`,
+        status: colorKey
+      });
+
+      setColorProgressMap((prev) => ({
+        ...prev,
+        [canonical.flashcardId]: saved
+      }));
+
+      // Keep legacy SRS counters in sync silently
+      const srsQuality = colorKey === 'green' ? 3 : colorKey === 'yellow' ? 2 : 1;
+      if (canonical.cardType === 'GRAMMAR') {
+        srsApi.reviewGrammar(canonical.sourceId, srsQuality).catch(() => {});
+      } else {
+        srsApi.reviewWord(canonical.sourceId, srsQuality).catch(() => {});
+      }
+
+      const meta = STATUS_META[colorKey];
+      const nextHint = saved?.nextIntervalLabel ? ` • Ôn lại: ${saved.nextIntervalLabel}` : '';
+      setColorRatingFeedback({
+        type: 'success',
+        message: `Đã lưu ${meta?.shortLabel || colorKey} (${meta?.label || ''})${nextHint}`
+      });
+
+      colorAdvanceTimerRef.current = setTimeout(() => {
+        nextFlashcard();
+      }, 450);
+    } catch (err) {
+      console.error('Failed to save flashcard color progress:', err);
+      setColorRatingFeedback({
+        type: 'error',
+        message: err?.response?.data?.error || 'Không thể lưu tiến độ thẻ. Vui lòng thử lại!'
+      });
+    } finally {
+      setColorRatingLoading(false);
+    }
+  }, [currentFlashcardWord, colorRatingLoading, user, selectedChapter, selectedLesson, nextFlashcard]);
+
+  // Keyboard shortcuts inside Lesson Flashcard Tab
+  useEffect(() => {
+    if (phase !== 'lesson' || activeTab !== 'flashcard' || flashcardItems.length === 0) return;
+    const onKeyDown = (e) => {
+      if (['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target?.tagName) || e.target?.isContentEditable) return;
+      if (e.key === ' ') {
+        e.preventDefault();
+        setIsFlipped((prev) => !prev);
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        nextFlashcard();
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        prevFlashcard();
+      } else if (e.key === '1') {
+        e.preventDefault();
+        handleRateColor('green');
+      } else if (e.key === '2') {
+        e.preventDefault();
+        handleRateColor('yellow');
+      } else if (e.key === '3') {
+        e.preventDefault();
+        handleRateColor('red');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [phase, activeTab, flashcardItems.length, nextFlashcard, prevFlashcard, handleRateColor]);
 
   const currentCategoryPoolCount = useMemo(() => {
     if (!lessonData) return 0;
@@ -1390,6 +1557,70 @@ const isContainsKanji = (str) => {
             </button>
           </div>
 
+          {/* Smart Review Vault (Xanh - Vàng - Đỏ) Banner */}
+          <div style={{
+            background: 'linear-gradient(135deg, rgba(16, 185, 129, 0.12) 0%, rgba(245, 158, 11, 0.08) 50%, rgba(239, 68, 68, 0.08) 100%)',
+            border: '1.5px solid rgba(16, 185, 129, 0.35)',
+            borderRadius: '20px',
+            padding: '22px 26px',
+            boxShadow: '0 8px 24px rgba(16, 185, 129, 0.08)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '16px'
+          }}>
+            <div style={{ flex: '1 1 460px' }}>
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', padding: '4px 12px', background: 'rgba(16, 185, 129, 0.16)', color: '#10b981', borderRadius: '12px', fontSize: '0.8rem', fontWeight: 800, marginBottom: '8px' }}>
+                <BookmarkCheck size={15} /> KHO ÔN TẬP THÔNG MINH (XANH – VÀNG – ĐỎ)
+              </div>
+              <h2 style={{ margin: '0 0 6px 0', fontSize: '1.35rem', fontWeight: 800, color: 'var(--text-primary)' }}>
+                Ôn tập Flashcard theo mức độ ghi nhớ
+              </h2>
+              <p style={{ margin: 0, color: 'var(--text-secondary)', fontSize: '0.92rem', lineHeight: 1.55 }}>
+                Đánh giá thẻ trực tiếp trong từng bài học bằng 3 mức <strong>Xanh (Đã nhớ)</strong>, <strong>Vàng (Chưa chắc)</strong>, <strong>Đỏ (Chưa nhớ)</strong> và ôn lại đúng lịch tại Kho ôn tập.
+              </p>
+              {vaultStatsSummary && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', marginTop: '12px', fontSize: '0.82rem', fontWeight: 700 }}>
+                  <span style={{ padding: '4px 10px', borderRadius: '999px', background: 'rgba(59, 130, 246, 0.14)', color: '#3b82f6' }}>
+                    Đến hạn hôm nay: {vaultStatsSummary.dueTodayCount ?? 0}
+                  </span>
+                  <span style={{ padding: '4px 10px', borderRadius: '999px', background: 'rgba(239, 68, 68, 0.14)', color: '#ef4444' }}>
+                    Đỏ: {vaultStatsSummary.redCount ?? 0}
+                  </span>
+                  <span style={{ padding: '4px 10px', borderRadius: '999px', background: 'rgba(245, 158, 11, 0.14)', color: '#f59e0b' }}>
+                    Vàng: {vaultStatsSummary.yellowCount ?? 0}
+                  </span>
+                  <span style={{ padding: '4px 10px', borderRadius: '999px', background: 'rgba(16, 185, 129, 0.14)', color: '#10b981' }}>
+                    Xanh: {vaultStatsSummary.greenCount ?? 0}
+                  </span>
+                </div>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => navigate('/review-vault')}
+              className="card-hover"
+              style={{
+                background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
+                color: 'white',
+                border: 'none',
+                borderRadius: '14px',
+                padding: '13px 24px',
+                fontSize: '0.98rem',
+                fontWeight: 800,
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '8px',
+                boxShadow: '0 4px 16px rgba(16, 185, 129, 0.3)',
+                whiteSpace: 'nowrap'
+              }}
+            >
+              <BookmarkCheck size={18} /> Mở Kho Ôn Tập <ArrowRight size={18} />
+            </button>
+          </div>
+
           {/* Chapters List */}
           {loadingOverview ? (
             <div style={{ textAlign: 'center', padding: '50px 0', color: 'var(--text-muted)' }}>
@@ -1738,8 +1969,8 @@ const isContainsKanji = (str) => {
                     <div style={{ padding: '40px', color: 'var(--text-muted)' }}>Không có thẻ nào trong mục này.</div>
                   ) : (
                     <>
-                      {/* Progress & Card Index */}
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px', fontSize: '0.9rem', color: 'var(--text-secondary)', fontWeight: 600 }}>
+                      {/* Progress & Card Index + Color Summary */}
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', flexWrap: 'wrap', gap: '10px', fontSize: '0.9rem', color: 'var(--text-secondary)', fontWeight: 600 }}>
                         <span>Thẻ {currentFlashcardIndex + 1} / {flashcardItems.length}</span>
                         <span style={{
                           fontSize: '0.75rem',
@@ -1752,6 +1983,26 @@ const isContainsKanji = (str) => {
                         }}>
                           {isShuffle ? '🔀 Đang xáo trộn (Shuffle ON)' : '📑 Thứ tự mặc định'}
                         </span>
+                        <span style={{ fontSize: '0.76rem', padding: '2px 9px', borderRadius: '12px', background: 'rgba(16, 185, 129, 0.14)', color: '#10b981', fontWeight: 700 }}>
+                          Xanh: {lessonColorSummary.green}
+                        </span>
+                        <span style={{ fontSize: '0.76rem', padding: '2px 9px', borderRadius: '12px', background: 'rgba(245, 158, 11, 0.14)', color: '#f59e0b', fontWeight: 700 }}>
+                          Vàng: {lessonColorSummary.yellow}
+                        </span>
+                        <span style={{ fontSize: '0.76rem', padding: '2px 9px', borderRadius: '12px', background: 'rgba(239, 68, 68, 0.14)', color: '#ef4444', fontWeight: 700 }}>
+                          Đỏ: {lessonColorSummary.red}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => navigate('/review-vault')}
+                          style={{
+                            fontSize: '0.76rem', padding: '3px 10px', borderRadius: '12px',
+                            border: '1px solid rgba(16, 185, 129, 0.35)', background: 'rgba(16, 185, 129, 0.1)',
+                            color: '#10b981', fontWeight: 700, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px'
+                          }}
+                        >
+                          <BookmarkCheck size={13} /> Kho ôn tập
+                        </button>
                       </div>
 
                       {/* REUSED FLASHCARD CARD COMPONENT */}
@@ -1762,16 +2013,11 @@ const isContainsKanji = (str) => {
                             word={currentFlashcardWord}
                             flipped={isFlipped}
                             onFlip={() => setIsFlipped(!isFlipped)}
-                            onRateWord={async (quality) => {
-                              if (currentFlashcardWord && currentFlashcardWord.id) {
-                                if (currentFlashcardWord.cau_truc || currentFlashcardWord.type === 'grammar') {
-                                  srsApi.reviewGrammar(currentFlashcardWord.id, quality).catch(console.error);
-                                } else {
-                                  srsApi.reviewWord(currentFlashcardWord.id, quality).catch(console.error);
-                                }
-                                nextFlashcard();
-                              }
-                            }}
+                            colorStatus={currentColorProgress?.status || null}
+                            nextReviewLabel={currentColorProgress?.nextReviewAt ? formatNextReviewVi(currentColorProgress.nextReviewAt) : null}
+                            onRateColor={handleRateColor}
+                            colorRatingLoading={colorRatingLoading}
+                            colorRatingFeedback={colorRatingFeedback}
                           />
                         </div>
                       )}

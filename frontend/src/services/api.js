@@ -971,5 +971,27 @@ export const grammarFrequencyApi = {
   }
 };
 
+export const flashcardProgressApi = {
+  rateCard: async (payload) => {
+    const response = await axios.post(`${API_BASE_URL}/flashcard-progress/rate`, payload);
+    clearApiCache('/flashcard-progress');
+    return response.data;
+  },
+  deferRedCards: async (flashcardIds) => {
+    const response = await axios.post(`${API_BASE_URL}/flashcard-progress/defer-red`, { flashcardIds });
+    clearApiCache('/flashcard-progress');
+    return response.data;
+  },
+  getProgressMap: async (params = {}) => {
+    return cachedGet(`${API_BASE_URL}/flashcard-progress/map`, { params }, 5000);
+  },
+  getVaultCards: async (params = {}) => {
+    return cachedGet(`${API_BASE_URL}/flashcard-progress/cards`, { params }, 5000);
+  },
+  getStats: async (params = {}) => {
+    return cachedGet(`${API_BASE_URL}/flashcard-progress/stats`, { params }, 5000);
+  }
+};
+
 export const api = axios;
 

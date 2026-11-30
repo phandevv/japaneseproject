@@ -49,6 +49,7 @@ const Navbar = ({ setCurrentPage, onLoginClick, user, onLogout, onProfileClick }
           <button className="nav-link" onClick={() => setCurrentPage('search')}>{t.nav.search}</button>
           <button className="nav-link" onClick={() => setCurrentPage('daily')}>{t.nav.dailyStudy}</button>
           <button className="nav-link" onClick={() => setCurrentPage('flashcard')}>{t.nav.flashcard}</button>
+          <button className="nav-link" onClick={() => setCurrentPage('review-vault')}>Kho ôn tập</button>
           <button className="nav-link" onClick={() => setCurrentPage('home')}>{t.nav.jlpt}</button>
           {isAdmin && (
             <>

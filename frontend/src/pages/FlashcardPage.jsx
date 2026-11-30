@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { vocabApi, srsApi, reviewApi, analyticsApi, userSettingsApi, studyApi } from '../services/api';
+import { vocabApi, srsApi, reviewApi, analyticsApi, userSettingsApi, studyApi, flashcardProgressApi } from '../services/api';
+import { getCanonicalFlashcardId, formatNextReviewVi } from '../utils/flashcardProgressUtils';
 import FlashcardCard from '../components/FlashcardCard';
 import ShojiScreen from '../components/ShojiScreen';
 import { ArrowLeft, ArrowRight, Shuffle, CornerUpLeft, Settings, Check, Loader, Sparkles, Play } from 'lucide-react';
@@ -44,6 +45,7 @@ const FlashcardPage = ({ level: initialLevel, isSrs = false, stats, goBack, onDa
   const [customInput, setCustomInput] = useState('');
   const [swipeAnim, setSwipeAnim] = useState('');
   const [submittingRate, setSubmittingRate] = useState(false);
+  const [colorProgressMap, setColorProgressMap] = useState({});
   const isAnimatingRef = useRef(false);
 
   useEffect(() => {
@@ -300,6 +302,27 @@ const FlashcardPage = ({ level: initialLevel, isSrs = false, stats, goBack, onDa
 
 
   useEffect(() => {
+    if (!isAuthenticated || !words || words.length === 0) {
+      setColorProgressMap({});
+      return;
+    }
+    const ids = words
+      .map(w => getCanonicalFlashcardId(w)?.flashcardId)
+      .filter(Boolean);
+    if (ids.length === 0) return;
+
+    let cancelled = false;
+    flashcardProgressApi.getProgressMap({ flashcardIds: ids.slice(0, 100).join(',') })
+      .then(map => {
+        if (!cancelled && map && typeof map === 'object') {
+          setColorProgressMap(map);
+        }
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [isAuthenticated, words]);
+
+  useEffect(() => {
     if (currentIndex !== null) {
       setFlipped(false);
     }
@@ -391,6 +414,19 @@ const FlashcardPage = ({ level: initialLevel, isSrs = false, stats, goBack, onDa
           await reviewApi.reviewCard(cardId, ratingMap[quality] || 'GOOD');
         } else {
           await srsApi.reviewWord(currentWord.id, quality);
+        }
+        const canonical = getCanonicalFlashcardId(currentWord);
+        if (canonical && canonical.sourceId) {
+          const colorStatus = quality >= 3 ? 'green' : quality === 2 ? 'yellow' : 'red';
+          flashcardProgressApi.rateCard({
+            flashcardId: canonical.flashcardId,
+            cardType: canonical.cardType,
+            sourceId: canonical.sourceId,
+            lessonLabel: currentWord.category || activeLevel || null,
+            status: colorStatus
+          }).then(saved => {
+            setColorProgressMap(prev => ({ ...prev, [canonical.flashcardId]: saved }));
+          }).catch(() => {});
         }
         await analyticsApi.logSession(1, quality >= 3 ? 1 : 0, 1, 0);
       } catch (error) {
@@ -705,6 +741,8 @@ const FlashcardPage = ({ level: initialLevel, isSrs = false, stats, goBack, onDa
 
   const progressPercentage = ((currentIndex + 1) / words.length) * 100;
   const currentWord = words[currentIndex];
+  const currentCanonical = getCanonicalFlashcardId(currentWord);
+  const currentColorProg = currentCanonical?.flashcardId ? colorProgressMap[currentCanonical.flashcardId] : null;
 
   return (
     <div className="flashcard-page-premium-bg animate-fade-in" style={{ padding: '16px 8px', maxWidth: '1000px', margin: '0 auto', width: '100%' }}>
@@ -753,6 +791,8 @@ const FlashcardPage = ({ level: initialLevel, isSrs = false, stats, goBack, onDa
               flipped={flipped}
               onFlip={() => setFlipped(!flipped)}
               onRateWord={handleRateWord}
+              colorStatus={currentColorProg?.status || null}
+              nextReviewLabel={currentColorProg?.nextReviewAt ? formatNextReviewVi(currentColorProg.nextReviewAt) : null}
             />
           </div>
         </div>

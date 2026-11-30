@@ -62,6 +62,7 @@ frontend/src/
 * `flashcard`: Trang học qua thẻ ghi nhớ (chọn ngày học).
 * `srs-review`: Trang ôn tập các từ đến hạn theo thuật toán SM-2.
 * `srs-learned`: Trang ôn tập tự do các từ đã học trong cơ sở dữ liệu.
+* `review-vault` (`/review-vault`, `/kho-on-tap`): Kho ôn tập thông minh theo 3 trạng thái Xanh – Vàng – Đỏ (`ReviewVaultPage.jsx`, `ReviewVaultStats.jsx`, `reviewSessionScheduler.js`).
 * `search`: Trang tìm kiếm từ vựng & tra cứu Kanji.
 * `admin-vocab`: Trang quản lý từ vựng dành riêng cho vai trò admin.
 

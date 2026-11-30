@@ -306,6 +306,12 @@ Dưới đây là một số API RESTful chính được công bố trên backen
   * `POST /api/grammar-frequency/sync-mongo`: Đồng bộ 79 mẫu ngữ pháp tần suất cao lên collection `jlpt_n3_high_frequency_grammar` trong MongoDB.
   * *Tự động Seed*: `HighFrequencyGrammarDataLoader` tự động kiểm tra và seed 79 mẫu từ classpath JSON vào cả JPA và MongoDB khi khởi động nếu số lượng < 79.
   * **Chỉ mục CSDL & Deep URL Routing**: Hỗ trợ Compound Indexes trên cả MongoDB Atlas (`level, year, month`, `userId, startedAt`, `userId, examId`, `jlpt_n3_high_frequency_grammar: rankNumber`) và MySQL/H2 (`V35__add_mock_exam_compound_indexes.sql`). Định tuyến URL hỗ trợ deep-linking `/jlptn3/chuong-:c/bai-:l?tab=...` và đồng bộ state bộ lọc thi thử vào search params giúp Back/Forward không mất dữ liệu.
+* **Flashcard Xanh – Vàng – Đỏ & Kho Ôn Tập Thông Minh (`/api/flashcard-progress/*`)**:
+  * `POST /api/flashcard-progress/rate`: Lưu đánh giá `green | yellow | red` cho flashcard (`VOCAB:<id>`, `KANJI:<id>`, `GRAMMAR:<id>`) theo `Asia/Ho_Chi_Minh`.
+  * `POST /api/flashcard-progress/defer-red`: Chuyển các thẻ Đỏ chưa ôn xong trong phiên sang ngày hôm sau khi kết thúc phiên.
+  * `GET /api/flashcard-progress/map`: Lấy map trạng thái theo bài học hoặc danh sách thẻ.
+  * `GET /api/flashcard-progress/cards`: Truy vấn danh sách thẻ trong Kho ôn tập (`/review-vault`) theo bucket (`due`, `red`, `yellow`, `green`, `red_yellow`, `all`), bài học, trạng thái và loại thẻ.
+  * `GET /api/flashcard-progress/stats`: Thống kê tổng số thẻ đã học, số thẻ Xanh/Vàng/Đỏ, số thẻ đến hạn và tiến độ từng bài học.
 
 ---
 

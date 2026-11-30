@@ -5,8 +5,22 @@ import { useAuth } from '../context/AuthContext';
 import { vocabApi } from '../services/api';
 import AiEnrichedTabbedView from './AiEnrichedTabbedView';
 import { getHanViet, containsKanji } from '../utils/hanVietDict';
+import '../styles/FlashcardColorStatus.css';
+import { STATUS_META, normalizeColorStatus } from '../utils/flashcardProgressUtils';
 
-const FlashcardCard = ({ word, flipped, onFlip, onRateWord }) => {
+const COLOR_RATING_OPTIONS = [STATUS_META.green, STATUS_META.yellow, STATUS_META.red];
+
+const FlashcardCard = ({
+  word,
+  flipped,
+  onFlip,
+  onRateWord,
+  colorStatus = null,
+  onRateColor = null,
+  colorRatingLoading = false,
+  colorRatingFeedback = null,
+  nextReviewLabel = null
+}) => {
   const { t } = useLanguage();
   const { user } = useAuth();
   const isAdmin = user && (user.username === "admin" || user.role === "ADMIN" || user.roles?.includes("ADMIN") || user.roles?.includes("ROLE_ADMIN"));
@@ -158,7 +172,9 @@ const FlashcardCard = ({ word, flipped, onFlip, onRateWord }) => {
       return;
     }
 
-    if (!word.id || isNaN(Number(word.id))) {
+    const isGrammarCard = word.cardType === 'GRAMMAR' || word.wordType === 'Grammar' || word.category === 'grammar' || Boolean(word.cau_truc || word.grammar);
+
+    if (!word.id || isNaN(Number(word.id)) || isGrammarCard) {
       setEnriched(word);
       setLoadingEnrich(false);
       return;
@@ -307,6 +323,102 @@ const FlashcardCard = ({ word, flipped, onFlip, onRateWord }) => {
     boxShadow: `0 12px 40px ${getGlowColor(word?.level)}`
   };
 
+  const normalizedColorStatus = normalizeColorStatus(colorStatus);
+  const activeStatusMeta = normalizedColorStatus ? STATUS_META[normalizedColorStatus] : null;
+  const showColorBadge = Boolean(activeStatusMeta || onRateColor);
+
+  const parsedFeedback = (() => {
+    if (!colorRatingFeedback) return null;
+    if (typeof colorRatingFeedback === 'string') {
+      const msg = colorRatingFeedback.trim();
+      if (!msg) return null;
+      const isErr = msg.toLowerCase().includes('lỗi') || msg.toLowerCase().includes('error');
+      return { type: isErr ? 'error' : 'success', message: msg };
+    }
+    if (typeof colorRatingFeedback === 'object') {
+      const msg = colorRatingFeedback.message || colorRatingFeedback.text || '';
+      if (!msg) return null;
+      const rawType = colorRatingFeedback.type || colorRatingFeedback.status;
+      return { type: rawType === 'error' ? 'error' : 'success', message: msg };
+    }
+    return null;
+  })();
+
+  const handleRateColorClick = (e, statusKey) => {
+    if (e && e.stopPropagation) e.stopPropagation();
+    if (colorRatingLoading || !onRateColor) return;
+    onRateColor(statusKey);
+  };
+
+  const renderStatusBadge = () => {
+    if (!showColorBadge) return null;
+    const badgeClass = activeStatusMeta
+      ? `fc-status-badge fc-status-${activeStatusMeta.key}`
+      : 'fc-status-badge fc-status-none';
+    const badgeLabel = activeStatusMeta ? activeStatusMeta.label : 'Chưa đánh giá';
+    const badgeTitle = activeStatusMeta
+      ? (nextReviewLabel ? `${activeStatusMeta.label} • ${nextReviewLabel}` : activeStatusMeta.hint)
+      : 'Chưa đánh giá';
+
+    return (
+      <span className={badgeClass} title={badgeTitle}>
+        <span className="fc-status-dot" aria-hidden="true" />
+        <span>{badgeLabel}</span>
+      </span>
+    );
+  };
+
+  const renderColorRatingControls = (isFront = false) => {
+    if (!onRateColor) return null;
+
+    return (
+      <div
+        className={`fc-color-rating-wrap${isFront ? ' is-front' : ''}`}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div
+          className="fc-color-rating-bar"
+          role="group"
+          aria-label="Đánh giá mức độ ghi nhớ"
+        >
+          {COLOR_RATING_OPTIONS.map((option) => {
+            const isSelected = normalizedColorStatus === option.key;
+            return (
+              <button
+                type="button"
+                key={option.key}
+                className={`fc-rate-btn fc-rate-${option.key}${isSelected ? ' is-selected' : ''}${colorRatingLoading ? ' is-loading' : ''}`}
+                onClick={(e) => handleRateColorClick(e, option.key)}
+                disabled={colorRatingLoading}
+                title={option.hint}
+                aria-pressed={isSelected}
+              >
+                <span className="fc-rate-btn-top">
+                  {colorRatingLoading ? (
+                    <span className="fc-btn-spinner" aria-hidden="true" />
+                  ) : (
+                    <span className="fc-rate-dot" aria-hidden="true" />
+                  )}
+                  <span>{option.shortLabel}</span>
+                </span>
+                <span className="fc-rate-btn-sub">
+                  {colorRatingLoading ? 'Đang lưu...' : option.label}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+        <div className="fc-rating-feedback-slot" aria-live="polite">
+          {parsedFeedback && (
+            <div className={`fc-rating-feedback ${parsedFeedback.type === 'error' ? 'is-error' : 'is-success'}`}>
+              {parsedFeedback.message}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div className="flashcard-container" onClick={handleFlip}>
       <div className={`flashcard ${flipped ? 'is-flipped' : ''}`}>
@@ -315,11 +427,12 @@ const FlashcardCard = ({ word, flipped, onFlip, onRateWord }) => {
         <div className="flashcard-face flashcard-front" style={{ ...cardGlowStyle, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'space-between', padding: '24px 20px 20px 20px' }}>
           {/* Top header bar */}
           <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center', width: '100%', justifyContent: 'space-between' }}>
-            <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+            <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
               <span className="level-badge">{word.level}</span>
               <span className="level-badge" style={{ borderColor: 'var(--border-color)', color: 'var(--text-secondary)', backgroundColor: 'transparent' }}>
                 {t.card.clickToFlip}
               </span>
+              {renderStatusBadge()}
             </div>
             <button
               type="button"
@@ -368,6 +481,8 @@ const FlashcardCard = ({ word, flipped, onFlip, onRateWord }) => {
               </div>
             );
           })()}
+
+          {!onRateWord && onRateColor && renderColorRatingControls(true)}
         </div>
 
         {/* Back side (Meaning) */}
@@ -444,6 +559,18 @@ const FlashcardCard = ({ word, flipped, onFlip, onRateWord }) => {
                   >
                     {editSuccess ? <><Check size={11} /> Đã lưu</> : <><Pencil size={11} /> Sửa</>}
                   </button>
+                </div>
+              )}
+
+              {showColorBadge && (
+                <div
+                  className={`fc-back-status-header${isAdmin ? ' has-admin-bar' : ''}`}
+                  onClick={e => e.stopPropagation()}
+                >
+                  {renderStatusBadge()}
+                  {nextReviewLabel && (
+                    <span className="fc-next-review-meta">Ôn tiếp: {nextReviewLabel}</span>
+                  )}
                 </div>
               )}
 
@@ -650,6 +777,8 @@ const FlashcardCard = ({ word, flipped, onFlip, onRateWord }) => {
                   </div>
                 );
               })()}
+
+              {onRateColor && renderColorRatingControls(false)}
             </div>
 
             {/* Right Column: AI Rich Data Section */}
